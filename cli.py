@@ -2,12 +2,14 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import os
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
 
-def setup_logging(verbose: bool = False) -> None:
+def setupLogging(verbose: bool = False):
     level = logging.DEBUG if verbose else logging.WARNING
     logging.basicConfig(
         level=level,
@@ -16,235 +18,287 @@ def setup_logging(verbose: bool = False) -> None:
     )
 
 
-def cmd_enroll(args) -> int:
-    from core.auth_system import AuthSystem
-    system = AuthSystem()
-    files = args.files if hasattr(args, "files") and args.files else None
+# -- comandos --
+
+def cmdDownload(args) -> int:
+    """descarga el corpus de speech commands"""
+    from utils.dataset import downloadCorpus
+    print("\nDescargando corpus...")
+    path = downloadCorpus()
+    print(f"Corpus listo en: {path}\n")
+    return 0
+
+
+def cmdTrain(args) -> int:
+    """entrena el modelo rnn"""
+    from utils.dataset import getDataLoaders
+    from core.neural_model import trainModel
+
+    print("\nPreparando datos...")
+    trainLoader, valLoader, testLoader = getDataLoaders()
+
+    print("\nIniciando entrenamiento...\n")
+    history = trainModel(
+        trainLoader, valLoader,
+        numEpochs=args.epochs,
+        lr=args.lr,
+    )
+
+    # evaluacion rapida en test set
+    if args.evaluate:
+        from core.neural_model import loadModel
+        from evaluation.metrics import evaluateModel, printReport
+        from config import VOCABULARY
+
+        print("\nEvaluando en conjunto de test...")
+        model = loadModel()
+        results = evaluateModel(model, testLoader, VOCABULARY)
+        printReport(results, VOCABULARY)
+
+    return 0
+
+
+def cmdRecognize(args) -> int:
+    """reconoce una palabra desde un archivo de audio"""
+    from core.recognizer import SpeechRecognizer
+
+    recognizer = SpeechRecognizer()
+    word, confidence = recognizer.recognize(args.file)
+    print(f"\n  Palabra reconocida: {word}")
+    print(f"  Confianza: {confidence:.2%}\n")
+    return 0
+
+
+def cmdEvaluate(args) -> int:
+    """evalua el modelo en el test set"""
+    from utils.dataset import getDataLoaders
+    from core.neural_model import loadModel
+    from evaluation.metrics import evaluateModel, printReport, plotConfusionMatrix
+    from config import VOCABULARY, MODELS_DIR
+
+    print("\nPreparando datos de test...")
+    _, _, testLoader = getDataLoaders()
+
+    print("Cargando modelo...")
+    model = loadModel()
+
+    print("Evaluando...")
+    results = evaluateModel(model, testLoader, VOCABULARY)
+    printReport(results, VOCABULARY)
+
+    # graficar si se pide
+    if args.plot:
+        savePath = os.path.join(MODELS_DIR, "confusion_matrix.png")
+        plotConfusionMatrix(results["confMatrix"], VOCABULARY, savePath)
+
+    return 0
+
+
+def cmdEnroll(args) -> int:
+    """enrolla un usuario para autenticacion por voz (modulo extra)"""
+    import numpy as np
+    from core.gmm_speaker import GmmSpeakerModel
+    from utils.audio_utils import loadAudio, recordAudio
+    from config import ENROLL_SAMPLES
+
+    speaker = GmmSpeakerModel()
+    samples = []
+
+    if args.files:
+        for path in args.files:
+            audio = loadAudio(path)
+            samples.append(audio)
+            print(f"  Muestra cargada: {path}")
+    else:
+        print(f"\n  Se grabaran {ENROLL_SAMPLES} muestras de 3 segundos cada una.")
+        for i in range(ENROLL_SAMPLES):
+            input(f"  [{i + 1}/{ENROLL_SAMPLES}] Presiona ENTER y habla...")
+            audio = recordAudio(3.0)
+            samples.append(audio)
+
+    print(f"\nEnrollando usuario '{args.user}'...")
+    speaker.enroll(args.user, samples)
+    print("Enrollamiento completado.\n")
+    return 0
+
+
+def cmdVerify(args) -> int:
+    """verifica un usuario y reconoce la palabra (modulo extra)"""
+    from core.gmm_speaker import GmmSpeakerModel
+    from utils.audio_utils import loadAudio, recordAudio
+
+    speaker = GmmSpeakerModel()
+
+    if args.file:
+        audio = loadAudio(args.file)
+    else:
+        input("\n  Presiona ENTER y habla (3s)...")
+        audio = recordAudio(3.0)
+
+    # verificar locutor
+    print(f"\n  Verificando identidad de '{args.user}'...")
+    isMatch, score = speaker.verify(args.user, audio)
+
+    if isMatch:
+        print(f"  Locutor verificado (score: {score:.2f})")
+    else:
+        print(f"  Locutor NO verificado (score: {score:.2f})")
+
+    # intentar reconocer la palabra si hay modelo entrenado
     try:
-        system.enroll_user(args.user, audio_files=files)
-        return 0
-    except Exception as e:
-        print(f"\n  Error en enrollamiento: {e}")
-        return 1
+        from core.recognizer import SpeechRecognizer
+        recognizer = SpeechRecognizer()
+        word, confidence = recognizer.recognizeAudio(audio)
+        print(f"  Palabra reconocida: {word} ({confidence:.1%})")
+    except FileNotFoundError:
+        print("  (modelo ASR no entrenado, no se puede reconocer la palabra)")
+
+    status = "ACCESO CONCEDIDO" if isMatch else "ACCESO DENEGADO"
+    print(f"\n  {status}\n")
+    return 0 if isMatch else 1
 
 
-def cmd_auth(args) -> int:
-    from core.auth_system import AuthSystem
-    system = AuthSystem()
-    audio_file = args.file if hasattr(args, "file") and args.file else None
-    result = system.authenticate(args.user, audio_file=audio_file)
-    return 0 if result.success else 1
-
-
-def cmd_delete(args) -> int:
-    from core.auth_system import AuthSystem
-    system = AuthSystem()
-    ok = system.delete_user(args.user)
-    if ok:
-        print(f"  Usuario '{args.user}' eliminado.")
-    else:
-        print(f"  Usuario '{args.user}' no encontrado.")
-    return 0 if ok else 1
-
-
-def cmd_list(args) -> int:
-    from core.auth_system import AuthSystem
-    system = AuthSystem()
-    users = system.list_users()
-    if not users:
-        print("  (No hay usuarios enrollados)")
-    else:
-        print(f"\n  Usuarios registrados ({len(users)}):")
-        for u in users:
-            print(f"    • {u}")
-    return 0
-
-
-def cmd_info(args) -> int:
-    from core.auth_system import AuthSystem
-    system = AuthSystem()
-    info = system.user_info(args.user)
-    if info is None:
-        print(f"  Usuario '{args.user}' no encontrado.")
-        return 1
-    print(f"\n  Info de '{args.user}':")
-    for k, v in info.items():
-        print(f"    {k:25s}: {v}")
-    return 0
-
-
-def cmd_test(args) -> int:
-    from tests.test_system import run_all_tests
-    success = run_all_tests()
+def cmdTest(args) -> int:
+    """ejecuta la suite de tests"""
+    from tests.test_system import runAllTests
+    success = runAllTests()
     return 0 if success else 1
 
 
-def cmd_demo(args) -> int:
-    #Demo completo sin hardware de micrófono (usa audio sintético)
-    import time
+def cmdDemo(args) -> int:
+    """demo rapido con audio sintetico"""
     import numpy as np
     import scipy.signal as sc_signal
-    from pathlib import Path
-    from config import SAMPLE_RATE, TEMP_DIR
-    from utils.audio_utils import preprocess_audio, save_audio
-    from core.auth_system import AuthSystem
+    from config import SAMPLE_RATE
+    from core.preprocessor import preprocessAudio
+    from core.feature_extractor import extractMfcc, extractMfccFixedLength
+    from core.neural_model import SpeechRNN, predictBatch
 
-    print("\n" + "═" * 60)
-    print("  DEMO — Sistema de Autenticación Biométrica de Voz")
-    print("  (Audio sintético — no se requiere micrófono)")
-    print("═" * 60)
+    print("\nDemo del sistema de reconocimiento de voz")
+    print("(usando audio sintetico, no se requiere microfono)\n")
 
-    def synth_speech(duration=3.0, seed=0):
+    # generar audio sintetico tipo voz
+    def synthAudio(f0=130, duration=1.0, seed=0):
         rng = np.random.default_rng(seed)
         n = int(SAMPLE_RATE * duration)
         t = np.linspace(0, duration, n, endpoint=False)
-        f0 = 130 + rng.uniform(-10, 10)
-        jitter = rng.normal(0, 1.5, n)
-        f0t = f0 + np.cumsum(jitter) * 0.001
-        g = sum((1/h) * np.sin(2*np.pi*h*f0t*t + rng.uniform(0, 2*np.pi))
-                for h in range(1, 12))
-        noise = rng.standard_normal(n) * 0.06
-        sos1 = sc_signal.butter(2, [700,900],   btype="band", fs=SAMPLE_RATE, output="sos")
-        sos2 = sc_signal.butter(2, [1100,1400], btype="band", fs=SAMPLE_RATE, output="sos")
-        audio = sc_signal.sosfilt(sos1, g)*0.6 + sc_signal.sosfilt(sos2, g)*0.4 + noise
-        audio = audio.astype(np.float32)
+        sig = sum((1 / h) * np.sin(2 * np.pi * h * f0 * t) for h in range(1, 8))
+        noise = rng.standard_normal(n) * 0.05
+        audio = (sig + noise).astype(np.float32)
         peak = np.max(np.abs(audio))
-        return audio / peak * 0.8 if peak > 1e-6 else audio
+        return audio / peak * 0.8
 
-    def replay_sim(audio):
-        sos = sc_signal.butter(4, 4000, btype="low", fs=SAMPLE_RATE, output="sos")
-        a = sc_signal.sosfilt(sos, audio).astype(np.float32)
-        a = np.round(a * 128) / 128
-        a += np.random.randn(len(a)).astype(np.float32) * 0.004
-        peak = np.max(np.abs(a))
-        return a / peak * 0.7 if peak > 1e-6 else a
+    # 1. preprocesamiento
+    print("1. Preprocesamiento")
+    audio = synthAudio()
+    processed = preprocessAudio(audio)
+    print(f"   entrada: {len(audio)} samples")
+    print(f"   salida:  {len(processed)} samples, max={np.max(np.abs(processed)):.4f}")
 
-    system = AuthSystem()
-    uid = f"demo_alice_{int(time.time())}"
-    temp = Path(TEMP_DIR)
-    temp.mkdir(parents=True, exist_ok=True)
+    # 2. extraccion de mfcc
+    print("\n2. Extraccion de MFCC")
+    mfcc = extractMfcc(processed)
+    print(f"   mfcc shape: {mfcc.shape} (frames x features)")
+    mfccFixed = extractMfccFixedLength(processed)
+    print(f"   mfcc fixed: {mfccFixed.shape} (padded para RNN)")
 
-    #  1. Enrollamiento 
-    print("\n PASO 1: Enrollando usuario 'Alice'…")
-    sample_paths = []
-    for i in range(3):
-        audio = preprocess_audio(synth_speech(5.0, seed=i))
-        p = temp / f"{uid}_enroll_{i}.wav"
-        save_audio(audio, p)
-        sample_paths.append(str(p))
+    # 3. modelo rnn (sin entrenar, solo forward pass)
+    print("\n3. Modelo RNN (forward pass con pesos aleatorios)")
+    model = SpeechRNN()
+    model.eval()
+    import torch
+    x = torch.FloatTensor(mfccFixed).unsqueeze(0)
+    words, confs = predictBatch(model, x)
+    print(f"   prediccion (modelo sin entrenar): '{words[0]}' ({confs[0]:.1%})")
+    print("   (resultado aleatorio porque el modelo no esta entrenado)")
 
-    system.enroll_user(uid, audio_files=sample_paths)
+    # 4. intento con modelo entrenado si existe
+    try:
+        from core.recognizer import SpeechRecognizer
+        recognizer = SpeechRecognizer()
+        word, conf = recognizer.recognizeAudio(audio)
+        print(f"\n4. Reconocimiento con modelo entrenado")
+        print(f"   prediccion: '{word}' ({conf:.1%})")
+    except FileNotFoundError:
+        print(f"\n4. Modelo entrenado no disponible")
+        print("   Ejecuta 'python cli.py download' y luego 'python cli.py train'")
 
-    #  2. Autenticación legítima 
-    print("\nPASO 2: Intento legítimo de 'Alice'…")
-    live_audio = preprocess_audio(synth_speech(3.0, seed=50))
-    live_path  = temp / f"{uid}_live.wav"
-    save_audio(live_audio, live_path)
-    r1 = system.authenticate(uid, audio_file=str(live_path))
-
-    #  3. Ataque de replay 
-    print("\nPASO 3: Ataque de replay (grabación de Alice)…")
-    replay_audio = preprocess_audio(replay_sim(synth_speech(3.0, seed=50)))
-    replay_path  = temp / f"{uid}_replay.wav"
-    save_audio(replay_audio, replay_path)
-    r2 = system.authenticate(uid, audio_file=str(replay_path))
-
-    #  4. Intruso (otro locutor) 
-    print("\n PASO 4: Intento de intruso (Bob)…")
-    bob_n = int(SAMPLE_RATE * 3.0)
-    t_b   = np.linspace(0, 3.0, bob_n, endpoint=False)
-    bob_f0 = 220.0
-    bob_g  = sum((1/h)*np.sin(2*np.pi*h*bob_f0*t_b) for h in range(1,8))
-    sos_b  = sc_signal.butter(2, [1500,2500], btype="band", fs=SAMPLE_RATE, output="sos")
-    bob_audio = preprocess_audio(sc_signal.sosfilt(sos_b, bob_g).astype(np.float32))
-    bob_path  = temp / f"{uid}_bob.wav"
-    save_audio(bob_audio, bob_path)
-    r3 = system.authenticate(uid, audio_file=str(bob_path))
-
-    #  5. Resumen 
-    print("\n" + "═" * 60)
-    print("  RESUMEN DEL DEMO")
-    print("═" * 60)
-    results = [
-        ("Alice (legítima)",       r1),
-        ("Replay de Alice",        r2),
-        ("Bob (impostor)",         r3),
-    ]
-    for label, r in results:
-        icon = "bien" if r.success else "no"
-        stage = f"[{r.stage_failed}]" if r.stage_failed else ""
-        lscore = f"live={r.liveness.liveness_score:.2f}" if r.liveness else ""
-        vsim   = (f"sim={r.verification.similarity:.2f}"
-                  if r.verification else "")
-        print(f"  {icon}  {label:<25} {stage:<12} {lscore}  {vsim}")
-    print("═" * 60 + "\n")
-
-    # Limpieza
-    system.delete_user(uid)
-    for p in sample_paths + [str(live_path), str(replay_path), str(bob_path)]:
-        Path(p).unlink(missing_ok=True)
-
+    print("\nDemo completado.\n")
     return 0
 
 
-# Argparse
+# -- parser --
 
-def build_parser() -> argparse.ArgumentParser:
+def buildParser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="voice_auth",
-        description="Sistema de Autenticación Biométrica de Voz con Anti-Spoofing",
+        prog="voz",
+        description="Sistema de Reconocimiento de Voz - ESCOM IPN",
     )
     p.add_argument("-v", "--verbose", action="store_true",
-                   help="Activar logging detallado")
+                   help="activar logging detallado")
     sub = p.add_subparsers(dest="command", required=True)
 
-    # enroll
-    e = sub.add_parser("enroll", help="Enrollar usuario")
-    e.add_argument("user", help="ID del usuario")
-    e.add_argument("--files", nargs="+", metavar="WAV",
-                   help="Archivos WAV de muestra (opcional; si no se usa micrófono)")
+    # download
+    sub.add_parser("download", help="descargar corpus de speech commands")
 
-    # auth
-    a = sub.add_parser("auth", help="Autenticar usuario")
-    a.add_argument("user", help="ID del usuario")
-    a.add_argument("--file", metavar="WAV",
-                   help="Archivo WAV de prueba (opcional)")
+    # train
+    t = sub.add_parser("train", help="entrenar modelo RNN")
+    t.add_argument("--epochs", type=int, default=30, help="numero de epocas")
+    t.add_argument("--lr", type=float, default=0.001, help="learning rate")
+    t.add_argument("--evaluate", action="store_true", default=True,
+                   help="evaluar en test set despues de entrenar")
 
-    # delete
-    d = sub.add_parser("delete", help="Eliminar usuario")
-    d.add_argument("user", help="ID del usuario")
+    # recognize
+    r = sub.add_parser("recognize", help="reconocer palabra en audio")
+    r.add_argument("--file", required=True, help="archivo WAV")
 
-    # list
-    sub.add_parser("list", help="Listar usuarios enrollados")
+    # evaluate
+    e = sub.add_parser("evaluate", help="evaluar modelo en test set")
+    e.add_argument("--plot", action="store_true", help="graficar matriz de confusion")
 
-    # info
-    i = sub.add_parser("info", help="Información de un usuario")
-    i.add_argument("user", help="ID del usuario")
+    # enroll (modulo extra)
+    en = sub.add_parser("enroll", help="enrollar usuario (autenticacion)")
+    en.add_argument("user", help="ID del usuario")
+    en.add_argument("--files", nargs="+", metavar="WAV",
+                    help="archivos WAV de muestra")
+
+    # verify (modulo extra)
+    v = sub.add_parser("verify", help="verificar usuario (autenticacion)")
+    v.add_argument("user", help="ID del usuario")
+    v.add_argument("--file", help="archivo WAV de prueba")
 
     # test
-    sub.add_parser("test", help="Ejecutar suite de pruebas")
+    sub.add_parser("test", help="ejecutar suite de pruebas")
 
     # demo
-    sub.add_parser("demo", help="Demo completo con audio sintético")
+    sub.add_parser("demo", help="demo con audio sintetico")
 
     return p
 
 
 def main() -> int:
-    parser = build_parser()
-    args   = parser.parse_args()
-    setup_logging(args.verbose)
+    parser = buildParser()
+    args = parser.parse_args()
+    setupLogging(args.verbose)
 
     dispatch = {
-        "enroll": cmd_enroll,
-        "auth":   cmd_auth,
-        "delete": cmd_delete,
-        "list":   cmd_list,
-        "info":   cmd_info,
-        "test":   cmd_test,
-        "demo":   cmd_demo,
+        "download":  cmdDownload,
+        "train":     cmdTrain,
+        "recognize": cmdRecognize,
+        "evaluate":  cmdEvaluate,
+        "enroll":    cmdEnroll,
+        "verify":    cmdVerify,
+        "test":      cmdTest,
+        "demo":      cmdDemo,
     }
-    return dispatch[args.command](args)
+    try:
+        return dispatch[args.command](args)
+    except Exception as e:
+        print(f"\n  Error: {e}\n")
+        if args.verbose:
+            import traceback
+            traceback.print_exc()
+        return 1
 
 
 if __name__ == "__main__":

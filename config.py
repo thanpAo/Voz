@@ -1,47 +1,40 @@
 import os
 
-#  Rutas 
-BASE_DIR        = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR        = os.path.join(BASE_DIR, "data")
-MODELS_DIR      = os.path.join(BASE_DIR, "models")
+# rutas
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.path.join(BASE_DIR, "data")
+CORPUS_DIR = os.path.join(DATA_DIR, "corpus")
+MODELS_DIR = os.path.join(DATA_DIR, "models")
 VOICEPRINTS_DIR = os.path.join(DATA_DIR, "voiceprints")
-TEMP_DIR        = os.path.join(DATA_DIR, "temp")
 
-for d in (DATA_DIR, MODELS_DIR, VOICEPRINTS_DIR, TEMP_DIR):
+for d in (DATA_DIR, CORPUS_DIR, MODELS_DIR, VOICEPRINTS_DIR):
     os.makedirs(d, exist_ok=True)
 
-#  Audio 
-SAMPLE_RATE      = 16_000   # Hz – estándar para procesamiento de voz
-CHANNELS         = 1
-FRAME_DURATION   = 30       # ms – para VAD (10, 20 o 30)
-ENROLL_SECONDS   = 5        # duración de cada muestra de enrollamiento
-AUTH_SECONDS     = 3        # duración del intento de autenticación
+# audio
+SAMPLE_RATE = 16000
+CHANNELS = 1
 
-#  Feature Extraction 
-N_MFCC          = 40        # coeficientes MFCC
-N_MELS          = 80
-HOP_LENGTH      = 160       # 10 ms a 16 kHz
-WIN_LENGTH      = 400       # 25 ms a 16 kHz
-N_FFT           = 512
+# mfcc
+N_MFCC = 13
+N_MELS = 40
+HOP_LENGTH = 160    # 10ms a 16kHz
+WIN_LENGTH = 400    # 25ms a 16kHz
+N_FFT = 512
+MAX_FRAMES = 100    # frames por muestra (~1s a 16kHz)
 
-#  Speaker Verification 
-ENROLL_SAMPLES         = 3          # muestras mínimas para enrolar
-VERIFICATION_THRESHOLD = 0.72       # similitud coseno mínima (0-1)
-GMM_N_COMPONENTS       = 16         # mezclas del modelo GMM de fondo
+# vocabulario (mini speech commands)
+VOCABULARY = ["down", "go", "left", "no", "right", "stop", "up", "yes"]
+LABEL_MAP = {word: i for i, word in enumerate(VOCABULARY)}
+CORPUS_URL = "https://storage.googleapis.com/download.tensorflow.org/data/mini_speech_commands.zip"
 
-#  Anti-Spoofing / Liveness 
-# Umbrales empíricos — ajustables por entorno
-LIVENESS_THRESHOLD     = 0.38       # score mínimo para considerar voz viva
-REPLAY_ENERGY_RATIO    = 0.01       # variación mínima de energía sub-banda
-ZCRT_THRESHOLD         = 0.03       # Zero-Crossing Rate mínima (voz viva > grabación)
-SPECTRAL_FLUX_MIN      = 0.01       # flujo espectral mínimo esperado en voz real
-NATURALNESS_FLOOR      = 0.08       # piso de naturalidad (armonics/noise ratio)
-MIN_MICRO_VARIATION    = 0.0      # variación micro-prosódica mínima
+# entrenamiento rnn
+EPOCHS = 30
+BATCH_SIZE = 64
+LEARNING_RATE = 0.001
+HIDDEN_SIZE = 128
+NUM_LAYERS = 2
+DROPOUT = 0.3
 
-#  VAD 
-VAD_AGGRESSIVENESS = 2              # 0=permisivo … 3=agresivo
-VAD_MIN_SPEECH_SEC = 1.0           # segundos mínimos de voz detectada
-
-#  Security 
-MAX_AUTH_ATTEMPTS   = 3
-LOCKOUT_SECONDS     = 30
+# gmm speaker (modulo extra de autenticacion)
+GMM_N_COMPONENTS = 16
+ENROLL_SAMPLES = 3

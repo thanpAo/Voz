@@ -1,1 +1,1 @@
-# voice_auth package
+# sistema de reconocimiento de voz
